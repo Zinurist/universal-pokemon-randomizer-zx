@@ -309,14 +309,26 @@ here="\$(dirname "\$(readlink -f "\$0")")"
 data_dir="\${XDG_DATA_HOME:-\$HOME/.local/share}/pokerandozx"
 mkdir -p "\$data_dir" 2>/dev/null || data_dir="\$HOME"
 
-# HiDPI: scale the Swing UI to match the desktop scale factor. An explicit
-# PKRANDOM_UI_SCALE wins, then GDK_SCALE, then GNOME's integer scaling factor
-# (2 for 200%). Only applied when it is > 1.
+# HiDPI: scale the Swing UI to match the desktop. Priority: an explicit
+# PKRANDOM_UI_SCALE, then GDK_SCALE, then GNOME's scaling-factor gsettings
+# (works on X11), then mutter's per-monitor scale (needed on Wayland, where the
+# gsettings key reads 0). Anything >= 2 is applied; the mutter query is
+# timeout-guarded and validated, so it can only add scaling, never break launch.
 ui_scale="\${PKRANDOM_UI_SCALE:-\${GDK_SCALE:-}}"
 if [ -z "\$ui_scale" ] && command -v gsettings >/dev/null 2>&1; then
     gsf="\$(gsettings get org.gnome.desktop.interface scaling-factor 2>/dev/null)"
     sf="\${gsf##* }"   # gsettings prints "uint32 2"; keep just the value
-    if [ "\$sf" -ge 2 ] 2>/dev/null; then ui_scale="\$sf"; fi
+    case "\$sf" in ''|*[!0-9]*) sf="" ;; esac
+    if [ -n "\$sf" ] && [ "\$sf" -ge 2 ]; then ui_scale="\$sf"; fi
+fi
+# Wayland: org.gnome.desktop.interface scaling-factor is 0 (the real per-monitor
+# scale lives in mutter). Ask mutter for its legacy UI scaling factor -- the
+# integer scale it tells X11/XWayland apps to use. Timeout-guarded + validated.
+if [ -z "\$ui_scale" ] && command -v gdbus >/dev/null 2>&1; then
+    mstate="\$(timeout 3 gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.gnome.Mutter.DisplayConfig.GetCurrentState 2>/dev/null)"
+    msf="\$(printf '%s' "\$mstate" | grep -oE "legacy-ui-scaling-factor[^,})]*" | grep -oE "[0-9]+" | tail -1)"
+    case "\$msf" in ''|*[!0-9]*) msf="" ;; esac
+    if [ -n "\$msf" ] && [ "\$msf" -ge 2 ] && [ "\$msf" -le 8 ]; then ui_scale="\$msf"; fi
 fi
 scale_opts=()
 if [ -n "\$ui_scale" ]; then
