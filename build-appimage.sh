@@ -64,7 +64,15 @@ have() { command -v "$1" >/dev/null 2>&1; }
 download() { # download <url> <dest>
   local url="$1" dest="$2"
   if have curl; then
-    curl -fL --retry 3 --connect-timeout 30 --max-time 1800 --progress-bar "$url" -o "$dest"
+    # Retry generously: a build fetches several large files and one transient
+    # connection reset should not fail the run. --retry-all-errors (curl>=7.71)
+    # also covers connection/DNS blips, not just HTTP 5xx + timeouts; skip it on
+    # older curl so the option is never unknown.
+    local retry_opts=(--retry 6 --retry-delay 3)
+    if curl --help all 2>/dev/null | grep -q -- --retry-all-errors; then
+      retry_opts+=(--retry-all-errors)
+    fi
+    curl -fL "${retry_opts[@]}" --connect-timeout 30 --max-time 1800 --progress-bar "$url" -o "$dest"
   elif have wget; then
     wget -O "$dest" "$url"
   else
