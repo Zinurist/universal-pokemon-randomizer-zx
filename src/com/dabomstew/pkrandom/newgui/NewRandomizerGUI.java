@@ -395,7 +395,9 @@ public class NewRandomizerGUI {
                 conn.disconnect();
 
             } catch (Exception e) {
-                e.printStackTrace();
+                // The "latest version" check is a non-fatal convenience running
+                // on a background thread; ignore failures quietly so a transient
+                // network/TLS hiccup doesn't spew a stack trace at launch.
             }
 
             // If the release version is newer than this version, bold it to make it more obvious.
@@ -622,8 +624,12 @@ public class NewRandomizerGUI {
     }
 
     private void initFileChooserDirectories() {
-        romOpenChooser.setCurrentDirectory(new File(SysConstants.ROOT_PATH));
-        romSaveChooser.setCurrentDirectory(new File(SysConstants.ROOT_PATH));
+        // Open the ROM choosers where the app was launched from (its working
+        // directory) rather than in the read-only AppImage / data directory.
+        // Settings and quick-saves still live under ROOT_PATH (the data dir).
+        File launchDir = new File(System.getProperty("user.dir"));
+        romOpenChooser.setCurrentDirectory(launchDir);
+        romSaveChooser.setCurrentDirectory(launchDir);
         if (new File(SysConstants.ROOT_PATH + "settings/").exists()) {
             qsOpenChooser.setCurrentDirectory(new File(SysConstants.ROOT_PATH + "settings/"));
             qsSaveChooser.setCurrentDirectory(new File(SysConstants.ROOT_PATH + "settings/"));

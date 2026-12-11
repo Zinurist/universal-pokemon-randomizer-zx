@@ -226,7 +226,13 @@ printf 'Manifest-Version: 1.0\nMain-Class: %s\n' "$MAIN_CLASS" > "$BUILD/manifes
 # ---------------------------------------------------------------------------
 log "Building bundled Java runtime (jlink) ..."
 rm -rf "$RUNTIME_DIR"
-JLINK_OPTS=(--add-modules java.se --output "$RUNTIME_DIR" --no-header-files --no-man-pages)
+# java.se alone omits modules this app needs at runtime -- most importantly
+# jdk.crypto.ec (elliptic-curve crypto): without it, TLS handshakes (e.g. the
+# GitHub "latest version" check) fail with handshake_failure. The rest round the
+# runtime out so it behaves like a full JRE for a desktop app (charsets, locale
+# data, DNS, GSS-API, sun.misc.Unsafe).
+JLINK_OPTS=(--add-modules "java.se,jdk.crypto.ec,jdk.charsets,jdk.localedata,jdk.naming.dns,jdk.security.jgss,jdk.unsupported"
+            --output "$RUNTIME_DIR" --no-header-files --no-man-pages)
 # --strip-debug shrinks the runtime but needs objcopy (binutils); skip if absent.
 if have objcopy; then JLINK_OPTS+=(--strip-debug); fi
 "$JLINK" "${JLINK_OPTS[@]}"
