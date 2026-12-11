@@ -9,13 +9,16 @@
 # WHAT IT DOES
 #   1. Downloads a Temurin JDK (cached in build/jdk) -- used to compile and to
 #      jlink the bundled runtime. Nothing is installed on your system.
-#   2. Compiles src/ into PokeRandoZX.jar (including all resources).
-#   3. jlink's a minimal Java runtime into the AppDir.
-#   4. Assembles the AppDir (jar + runtime + AppRun + .desktop + icon) and
+#   2. Downloads Apache Ant + IntelliJ's GUI-Designer form compiler (javac2)
+#      (cached in build/). The GUI is built from .form files that plain javac
+#      ignores; javac2 compiles them into the classes exactly like IntelliJ.
+#   3. Compiles src/ into PokeRandoZX.jar (including all resources).
+#   4. jlink's a minimal Java runtime into the AppDir.
+#   5. Assembles the AppDir (jar + runtime + AppRun + .desktop + icon) and
 #      packages it with appimagetool (cached in build/).
 #
 # REQUIREMENTS
-#   - curl or wget, and tar (javac/jlink come from the downloaded JDK).
+#   - curl or wget, and tar (the JDK and Ant come from the downloads).
 #   - `file` and `mksquashfs` for the final packaging step; if either is
 #     missing the script stops before packaging and says so.
 #
@@ -36,11 +39,15 @@ MAIN_CLASS="com.dabomstew.pkrandom.newgui.NewRandomizerGUI"
 JVM_ARGS="-Xmx4608M"                 # same heap the launcher uses (3DS games)
 JAVA_FEATURE=17                      # Temurin feature release to download
 LAUNCHER_ARG="please-use-the-launcher"
+IJ_VER="242.20224.432"               # IntelliJ 2024.2 GUI-Designer form compiler (javac2)
+ANT_VER="1.10.15"                    # Apache Ant, which hosts the javac2 task
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD="$ROOT/build"
 SRC="$ROOT/src"
 JDK_DIR="$BUILD/jdk"
+ANT_DIR="$BUILD/ant"
+LIBS_DIR="$BUILD/libs"
 CLASSES_DIR="$BUILD/classes"
 RUNTIME_DIR="$BUILD/runtime"
 APPDIR="$BUILD/$APP_ID.AppDir"
@@ -120,18 +127,86 @@ if [ ! -x "$JDK_DIR/bin/javac" ]; then
   tar -xzf "$TMP_TGZ" -C "$JDK_DIR" --strip-components=1
   rm -f "$TMP_TGZ"
 fi
-JAVAC="$JDK_DIR/bin/javac"
 JAR="$JDK_DIR/bin/jar"
 JLINK="$JDK_DIR/bin/jlink"
 log "Using JDK: $("$JDK_DIR/bin/java" -version 2>&1 | head -1)"
 
+# Apache Ant hosts IntelliJ's javac2 form-compiler task; the jars below are its
+# dependencies. Both are cached under build/ and nothing is installed system-wide.
+if [ ! -x "$ANT_DIR/bin/ant" ]; then
+  log "Downloading Apache Ant $ANT_VER ..."
+  TMP_TGZ="$BUILD/ant-download.tar.gz"
+  download "https://archive.apache.org/dist/ant/binaries/apache-ant-$ANT_VER-bin.tar.gz" "$TMP_TGZ"
+  rm -rf "$ANT_DIR" && mkdir -p "$ANT_DIR"
+  tar -xzf "$TMP_TGZ" -C "$ANT_DIR" --strip-components=1
+  rm -f "$TMP_TGZ"
+fi
+
+# IntelliJ GUI-Designer form compiler (javac2) and what it needs: JDOM to parse
+# the .form XML, ASM for bytecode instrumentation, and the forms-rt runtime that
+# gets bundled into the final jar.
+IJ_REL="https://www.jetbrains.com/intellij-repository/releases"
+IJ_DEPS="https://cache-redirector.jetbrains.com/intellij-dependencies"
+MAVEN_CENTRAL="https://repo1.maven.org/maven2"
+mkdir -p "$LIBS_DIR"
+FORM_COMPILER_JARS=(
+  "java-compiler-ant-tasks-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/java/java-compiler-ant-tasks/$IJ_VER/java-compiler-ant-tasks-$IJ_VER.jar"
+  "java-gui-forms-compiler-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/java/java-gui-forms-compiler/$IJ_VER/java-gui-forms-compiler-$IJ_VER.jar"
+  "java-gui-forms-rt-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/java/java-gui-forms-rt/$IJ_VER/java-gui-forms-rt-$IJ_VER.jar"
+  "java-compiler-instrumentation-util-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/java/java-compiler-instrumentation-util/$IJ_VER/java-compiler-instrumentation-util-$IJ_VER.jar"
+  "java-compiler-instrumentation-util-java8-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/java/java-compiler-instrumentation-util-java8/$IJ_VER/java-compiler-instrumentation-util-java8-$IJ_VER.jar"
+  "util-jdom-$IJ_VER.jar|$IJ_REL/com/jetbrains/intellij/platform/util-jdom/$IJ_VER/util-jdom-$IJ_VER.jar"
+  "asm-all-9.6.1.jar|$IJ_DEPS/org/jetbrains/intellij/deps/asm-all/9.6.1/asm-all-9.6.1.jar"
+  "forms-1.1-preview.jar|$MAVEN_CENTRAL/com/jgoodies/forms/1.1-preview/forms-1.1-preview.jar"
+  "annotations-24.0.0.jar|$MAVEN_CENTRAL/org/jetbrains/annotations/24.0.0/annotations-24.0.0.jar"
+)
+for spec in "${FORM_COMPILER_JARS[@]}"; do
+  jar_name="${spec%%|*}"
+  jar_url="${spec#*|}"
+  if [ ! -f "$LIBS_DIR/$jar_name" ]; then
+    log "Downloading form-compiler dependency: $jar_name"
+    download "$jar_url" "$LIBS_DIR/$jar_name"
+  fi
+done
+
 # ---------------------------------------------------------------------------
 # 2. Compile + bundle resources + jar
 # ---------------------------------------------------------------------------
-log "Compiling source from src/ ..."
+# The GUI is built from IntelliJ GUI-Designer .form files. Plain javac ignores
+# them, leaving form-bound components (versionLabel, ...) null and the app
+# crashes with a NullPointerException. javac2 -- IntelliJ's form compiler, run
+# through Ant -- compiles the .form files into the classes, exactly like IntelliJ.
+log "Compiling source from src/ with javac2 (IntelliJ form compiler) ..."
 rm -rf "$CLASSES_DIR" && mkdir -p "$CLASSES_DIR"
-find "$SRC" -name '*.java' > "$BUILD/sources.txt"
-"$JAVAC" --release 8 -encoding UTF-8 -nowarn -d "$CLASSES_DIR" @"$BUILD/sources.txt"
+
+cat > "$BUILD/build.xml" <<'XMLEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="pokerandozx" default="compile" basedir=".">
+  <target name="compile">
+    <mkdir dir="${classes.dir}"/>
+    <taskdef name="javac2" classname="com.intellij.ant.Javac2">
+      <classpath>
+        <fileset dir="${libs.dir}" includes="*.jar"/>
+      </classpath>
+    </taskdef>
+    <javac2 destdir="${classes.dir}" includeantruntime="false"
+            encoding="UTF-8" debug="true" release="8">
+      <src path="${src.dir}"/>
+      <classpath>
+        <fileset dir="${libs.dir}" includes="java-gui-forms-rt-*.jar"/>
+      </classpath>
+    </javac2>
+  </target>
+</project>
+XMLEOF
+
+JAVA_HOME="$JDK_DIR" "$ANT_DIR/bin/ant" -f "$BUILD/build.xml" \
+  -Dsrc.dir="$SRC" -Dclasses.dir="$CLASSES_DIR" -Dlibs.dir="$LIBS_DIR" compile
+
+# Bundle the GUI-Designer runtime (com.intellij.uiDesigner.core.*) so the jar is
+# self-contained, matching the official build.
+log "Bundling GUI-Designer runtime into the classes ..."
+( cd "$CLASSES_DIR" && "$JAR" --extract --file "$LIBS_DIR/java-gui-forms-rt-$IJ_VER.jar" )
 
 # Bundle every non-.java / non-.form resource at its package path (matches the
 # official jar; .form files are IDE design-time only and are excluded).

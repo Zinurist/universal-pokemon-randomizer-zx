@@ -46,9 +46,16 @@ jobs:
       - name: Publish GitHub Release (tag builds only)
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          gh release create "${{ github.ref_name }}" \
-            build/pokerandozx.AppImage \
-            --title "${{ github.ref_name }}" \
-            --generate-notes
+          # Create the release, or update it in place if it already exists --
+          # re-pushing a version tag should replace the AppImage, not fail.
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" \
+              build/pokerandozx.AppImage --clobber
+          else
+            gh release create "${{ github.ref_name }}" \
+              build/pokerandozx.AppImage \
+              --title "${{ github.ref_name }}" \
+              --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
