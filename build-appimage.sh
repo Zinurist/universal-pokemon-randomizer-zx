@@ -265,13 +265,12 @@ fi
 
 log "Packaging AppImage ..."
 rm -f "$APPIMAGE"
-# appimagetool is itself an AppImage; use --appimage-extract-and-run when FUSE
-# is unavailable so it works in minimal/containerised build environments.
-if [ -e /dev/fuse ]; then
-  "$APPIMAGETOOL" "$APPDIR" "$APPIMAGE"
-else
-  "$APPIMAGETOOL" --appimage-extract-and-run "$APPDIR" "$APPIMAGE"
-fi
+# appimagetool is itself an AppImage, so running it needs either a working FUSE
+# mount or extraction. We always extract (--appimage-extract-and-run): it works
+# everywhere — CI runners, containers and minimal systems included — without
+# requiring libfuse. (Checking for /dev/fuse is not enough: the device can exist
+# while libfuse.so.2 is missing, which is exactly what broke the CI build.)
+"$APPIMAGETOOL" --appimage-extract-and-run "$APPDIR" "$APPIMAGE"
 
 [ -f "$APPIMAGE" ] || die "appimagetool did not produce $APPIMAGE"
 chmod +x "$APPIMAGE"
