@@ -1,0 +1,54 @@
+name: Build AppImage
+
+# Builds the Universal Pokemon Randomizer ZX AppImage and makes it available as
+# a downloadable artifact. On version tags (v*) it also publishes a GitHub
+# Release with the AppImage attached.
+#
+# The heavy lifting is done by build-appimage.sh at the repo root, so this
+# workflow and the local build stay in sync.
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  workflow_dispatch: {}
+
+# 'contents: write' is only needed for the Release step (tag builds). Builds and
+# artifact uploads work with the default read-only token.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools file
+
+      - name: Build the AppImage
+        run: |
+          chmod +x build-appimage.sh
+          ./build-appimage.sh
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pokerandozx-AppImage
+          path: build/pokerandozx.AppImage
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            build/pokerandozx.AppImage \
+            --title "${{ github.ref_name }}" \
+            --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
