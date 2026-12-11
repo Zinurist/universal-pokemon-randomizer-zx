@@ -317,32 +317,62 @@ here="\$(dirname "\$(readlink -f "\$0")")"
 data_dir="\${XDG_DATA_HOME:-\$HOME/.local/share}/pokerandozx"
 mkdir -p "\$data_dir" 2>/dev/null || data_dir="\$HOME"
 
-# HiDPI: scale the Swing UI to match the desktop. Priority: an explicit
-# PKRANDOM_UI_SCALE, then GDK_SCALE, then GNOME's scaling-factor gsettings
-# (works on X11), then mutter's per-monitor scale (needed on Wayland, where the
-# gsettings key reads 0). Anything >= 2 is applied; the mutter query is
-# timeout-guarded and validated, so it can only add scaling, never break launch.
-ui_scale="\${PKRANDOM_UI_SCALE:-\${GDK_SCALE:-}}"
+# HiDPI: Swing knows nothing about Wayland/XSETTINGS scaling, so the launcher
+# works out the desktop scale itself and passes -Dsun.java2d.uiScale. Sources,
+# in order: PKRANDOM_UI_SCALE (explicit), GDK_SCALE (>= 2), GNOME's
+# scaling-factor gsettings (the X11 source), then mutter's DisplayConfig (the
+# Wayland source -- there that gsettings key reads 0). Every auto-detected
+# value is validated and the mutter query is timeout-guarded, so a failure can
+# only mean launching unscaled -- never a broken launch. Set
+# PKRANDOM_UI_SCALE_DEBUG=1 to print what each source reported.
+dbg() {
+    if [ -n "\${PKRANDOM_UI_SCALE_DEBUG:-}" ]; then
+        echo "[pkrandom] hidpi: \$*" >&2
+    fi
+}
+valid_scale() { # valid_scale <value> -- a usable scale: 2 <= value <= 8
+    printf '%s' "\$1" | grep -qE '^[0-9]+(\.[0-9]+)?\$' || return 1
+    [ "\${1%%.*}" -ge 2 ] 2>/dev/null && [ "\${1%%.*}" -le 8 ] 2>/dev/null
+}
+ui_scale=""
+if [ -n "\${PKRANDOM_UI_SCALE:-}" ]; then
+    ui_scale="\$PKRANDOM_UI_SCALE"
+    dbg "override PKRANDOM_UI_SCALE=\$PKRANDOM_UI_SCALE"
+elif valid_scale "\${GDK_SCALE:-}"; then
+    ui_scale="\$GDK_SCALE"
+    dbg "override GDK_SCALE=\$GDK_SCALE"
+fi
 if [ -z "\$ui_scale" ] && command -v gsettings >/dev/null 2>&1; then
     gsf="\$(gsettings get org.gnome.desktop.interface scaling-factor 2>/dev/null)"
     sf="\${gsf##* }"   # gsettings prints "uint32 2"; keep just the value
-    case "\$sf" in ''|*[!0-9]*) sf="" ;; esac
-    if [ -n "\$sf" ] && [ "\$sf" -ge 2 ]; then ui_scale="\$sf"; fi
+    dbg "gsettings scaling-factor='\$gsf'"
+    if valid_scale "\$sf"; then ui_scale="\$sf"; dbg "using gsettings factor \$sf"; fi
 fi
-# Wayland: org.gnome.desktop.interface scaling-factor is 0 (the real per-monitor
-# scale lives in mutter). Ask mutter for its legacy UI scaling factor -- the
-# integer scale it tells X11/XWayland apps to use. Timeout-guarded + validated.
-if [ -z "\$ui_scale" ] && command -v gdbus >/dev/null 2>&1; then
-    mstate="\$(timeout 3 gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.gnome.Mutter.DisplayConfig.GetCurrentState 2>/dev/null)"
-    msf="\$(printf '%s' "\$mstate" | grep -oE "legacy-ui-scaling-factor[^,})]*" | grep -oE "[0-9]+" | tail -1)"
-    case "\$msf" in ''|*[!0-9]*) msf="" ;; esac
-    if [ -n "\$msf" ] && [ "\$msf" -ge 2 ] && [ "\$msf" -le 8 ]; then ui_scale="\$msf"; fi
+if [ -z "\$ui_scale" ]; then
+    if command -v gdbus >/dev/null 2>&1; then
+        mstate="\$(timeout 3 gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.gnome.Mutter.DisplayConfig.GetCurrentState 2>&1)"
+        dbg "mutter GetCurrentState: \$(printf '%s' "\$mstate" | head -c 160)"
+        # mutter's legacy-ui-scaling-factor: the integer scale it applies to
+        # X11/XWayland clients. gdbus prints it as "<2>" or "<uint32 2>"; the
+        # value is the last number in the property ("uint32" has digits too).
+        msf="\$(printf '%s' "\$mstate" | grep -oE "legacy-ui-scaling-factor[^,})]*" | grep -oE "[0-9]+" | tail -1)"
+        # Fallback if the property is absent: the first logical monitor's scale
+        # (a double like 2.0), which is what that property is derived from.
+        if ! valid_scale "\$msf"; then
+            msf="\$(printf '%s' "\$mstate" | grep -oE '\[\(-?[0-9]+, -?[0-9]+, [0-9]+(\.[0-9]+)?' | head -1 | grep -oE '[0-9]+(\.[0-9]+)?\$')"
+        fi
+        dbg "mutter scale='\$msf'"
+        if valid_scale "\$msf"; then ui_scale="\$msf"; dbg "using mutter scale \$msf"; fi
+    else
+        dbg "gdbus not found; cannot query mutter for the Wayland scale"
+    fi
 fi
 scale_opts=()
 if [ -n "\$ui_scale" ]; then
     case "\$ui_scale" in *.*) ;; *) ui_scale="\$ui_scale.0" ;; esac
     scale_opts=("-Dsun.java2d.uiScale=\$ui_scale")
 fi
+dbg "final: scale_opts='\${scale_opts[*]}'"
 
 exec "\$here/../lib/pkrandom/runtime/bin/java" $JVM_ARGS "\${scale_opts[@]}" -Dpkrandom.rootPath="\$data_dir" -jar "\$here/../lib/pkrandom/$JAR_NAME" $LAUNCHER_ARG "\$@"
 EOF
