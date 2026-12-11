@@ -290,11 +290,35 @@ mkdir -p "$LIBDIR" "$BINDIR"
 cp "$BUILD/$JAR_NAME" "$LIBDIR/$JAR_NAME"
 cp -a "$RUNTIME_DIR" "$LIBDIR/runtime"
 
-# Real launcher lives in usr/bin (referenced by the .desktop Exec=).
+# Real launcher lives in usr/bin (referenced by the .desktop Exec=). It sets up
+# a writable user-data directory (the AppImage mount is read-only) and HiDPI
+# UI scaling, then hands off to the bundled runtime.
 cat > "$BINDIR/pkrandom" <<EOF
 #!/bin/bash
 here="\$(dirname "\$(readlink -f "\$0")")"
-exec "\$here/../lib/pkrandom/runtime/bin/java" $JVM_ARGS -jar "\$here/../lib/pkrandom/$JAR_NAME" $LAUNCHER_ARG "\$@"
+
+# The AppImage mount is read-only, so user data (config.ini, settings/, custom
+# names, randomized/saved ROMs, temp files) goes to a writable XDG data dir.
+# The app reads pkrandom.rootPath for this (see SysConstants.getRootPath()).
+data_dir="\${XDG_DATA_HOME:-\$HOME/.local/share}/pokerandozx"
+mkdir -p "\$data_dir" 2>/dev/null || data_dir="\$HOME"
+
+# HiDPI: scale the Swing UI to match the desktop scale factor. An explicit
+# PKRANDOM_UI_SCALE wins, then GDK_SCALE, then GNOME's integer scaling factor
+# (2 for 200%). Only applied when it is > 1.
+ui_scale="\${PKRANDOM_UI_SCALE:-\${GDK_SCALE:-}}"
+if [ -z "\$ui_scale" ] && command -v gsettings >/dev/null 2>&1; then
+    gsf="\$(gsettings get org.gnome.desktop.interface scaling-factor 2>/dev/null)"
+    sf="\${gsf##* }"   # gsettings prints "uint32 2"; keep just the value
+    if [ "\$sf" -ge 2 ] 2>/dev/null; then ui_scale="\$sf"; fi
+fi
+scale_opts=()
+if [ -n "\$ui_scale" ]; then
+    case "\$ui_scale" in *.*) ;; *) ui_scale="\$ui_scale.0" ;; esac
+    scale_opts=("-Dsun.java2d.uiScale=\$ui_scale")
+fi
+
+exec "\$here/../lib/pkrandom/runtime/bin/java" $JVM_ARGS "\${scale_opts[@]}" -Dpkrandom.rootPath="\$data_dir" -jar "\$here/../lib/pkrandom/$JAR_NAME" $LAUNCHER_ARG "\$@"
 EOF
 chmod +x "$BINDIR/pkrandom"
 

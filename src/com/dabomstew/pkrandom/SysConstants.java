@@ -46,6 +46,13 @@ public class SysConstants {
     public static final String nnamesFile = "nicknames.txt";
 
     private static String getRootPath() {
+        // The AppImage launcher redirects the root to a writable user-data
+        // directory, because the AppImage mount itself is read-only. When the
+        // property is unset, fall back to the directory containing the jar.
+        String override = System.getProperty("pkrandom.rootPath");
+        if (override != null && !override.isEmpty()) {
+            return new File(override).getAbsolutePath() + File.separator;
+        }
         try {
             File fh = Utils.getExecutionLocation().getParentFile();
             return fh.getAbsolutePath() + File.separator;
